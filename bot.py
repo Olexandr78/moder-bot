@@ -9,10 +9,10 @@ from aiogram.filters import Command
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiohttp import web
 
-# Токен берется из переменных окружения Render или используется значение по умолчанию
+# Токен заменен на заглушку
 TOKEN = os.getenv("TOKEN", "you-wont-get-the-token-troll")
 
-# Твой уникальный Telegram ID и Юзернейм
+# Уникальный Telegram ID и Юзернейм Разработчика
 DEVELOPER_ID = 6686583349
 DEVELOPER_USERNAME = "olexandrjapustian"
 
@@ -20,7 +20,7 @@ bot = Bot(token=TOKEN)
 dp = Dispatcher()
 
 # -------------------------------------------------------------
-# МИКРО-ВЕБ-СЕРВЕР ДЛЯ RENDER (Чтобы платформа не усыпляла бота)
+# МИКРО-ВЕБ-СЕРВЕР ДЛЯ RENDER
 # -------------------------------------------------------------
 async def handle_ping(request):
     return web.Response(text="Bot is alive and running!")
@@ -60,7 +60,8 @@ CREATE TABLE IF NOT EXISTS chats (
     title TEXT,
     is_active INTEGER DEFAULT 1,
     is_blacklisted INTEGER DEFAULT 0,
-    dev_enabled INTEGER DEFAULT 1
+    dev_enabled INTEGER DEFAULT 1,
+    close_mode TEXT DEFAULT 'native'
 )
 """)
 
@@ -82,6 +83,13 @@ CREATE TABLE IF NOT EXISTS triggers (
 )
 """)
 conn.commit()
+
+# Проверка и добавление колонки close_mode, если её ещё нет в БД
+try:
+    cursor.execute("ALTER TABLE chats ADD COLUMN close_mode TEXT DEFAULT 'native'")
+    conn.commit()
+except sqlite3.OperationalError:
+    pass
 
 # -------------------------------------------------------------
 # ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ И ВРЕМЯ
@@ -117,6 +125,12 @@ def is_dev_allowed(chat_id: int) -> bool:
     row = cursor.fetchone()
     if not row: return True
     return bool(row[0])
+
+def get_close_mode(chat_id: int) -> str:
+    cursor.execute("SELECT close_mode FROM chats WHERE chat_id = ?", (chat_id,))
+    row = cursor.fetchone()
+    if not row or not row[0]: return 'native'
+    return row[0]
 
 async def get_admin_rank(chat_id: int, user_id: int, username: str = None) -> int:
     is_dev = (user_id == DEVELOPER_ID) or (username and username.lower() == DEVELOPER_USERNAME)
@@ -209,31 +223,89 @@ async def cmd_list_admins(message: types.Message):
     await message.answer(text, parse_mode="HTML")
 
 # -------------------------------------------------------------
-# 2. УПРАВЛЕНИЕ ЧАТОМ И МОДЕРАЦИЯ (Мут, Размут, Бан, Разбан)
+# 2. УПРАВЛЕНИЕ ЧАТОМ И МОДЕРАЦИЯ (-чат, +чат, Мут, Размут, Бан, Разбан)
 # -------------------------------------------------------------
-@dp.message(F.text.lower().in_({"-чат", "/closechat"}))
+@dp.message(F.chat.type.in_({"group", "supergroup"}) & F.text.lower().startswith(("-чат", "/closechat")))
 async def close_chat(message: types.Message):
     if not is_chat_active(message.chat.id): return
     if await get_admin_rank(message.chat.id, message.from_user.id, message.from_user.username) < 1:
         return await message.reply("❌ Закрывать чат могут только администраторы.")
 
-    await bot.set_chat_permissions(message.chat.id, types.ChatPermissions(can_send_messages=False))
-    await message.answer("🔒 <b>Чат закрыт!</b>", parse_mode="HTML")
+    mode = get_close_mode(message.chat.id)
 
-@dp.message(F.text.lower().in_({"+чат", "/openchat"}))
+    if mode == "native":
+        await bot.set_chat_permissions(message.chat.id, types.ChatPermissions(can_send_messages=False))
+        await message.answer("🔒 <b>Чат закрыт!</b> (Нативное закрытие Telegram: писать могут только админы)", parse_mode="HTML")
+    else:
+        # Режим массового мута всех участников ниже ранга Младший Админ (Ранг 1+)
+        args = message.text.split()
+        duration = parse_time(args[1]) if len(args) > 1 else timedelta(hours=1)
+        until = datetime.now() + duration
+
+        cursor.execute("SELECT user_id FROM users WHERE chat_id = ?", (message.chat.id,))
+        users = cursor.fetchall()
+
+        muted_count = 0
+        for (u_id,) in users:
+            rank = await get_admin_rank(message.chat.id, u_id)
+            if rank < 1:
+                try:
+                    await bot.restrict_chat_member(
+                        message.chat.id, 
+                        u_id, 
+                        types.ChatPermissions(can_send_messages=False), 
+                        until_date=until
+                    )
+                    muted_count += 1
+                except Exception:
+                    pass
+
+        await message.answer(
+            f"🔇 <b>Чат переведен в режим мута!</b>\n"
+            f"Ограничены обычные участники ({muted_count} чел.) на <b>{format_duration(duration)}</b>.\n"
+            f"<i>Младшие админы и выше сохранили право писать.</i>",
+            parse_mode="HTML"
+        )
+
+@dp.message(F.chat.type.in_({"group", "supergroup"}) & F.text.lower().in_({"+чат", "/openchat"}))
 async def open_chat(message: types.Message):
     if not is_chat_active(message.chat.id): return
     if await get_admin_rank(message.chat.id, message.from_user.id, message.from_user.username) < 1:
         return await message.reply("❌ Открывать чат могут только администраторы.")
 
-    await bot.set_chat_permissions(
-        message.chat.id,
-        types.ChatPermissions(
-            can_send_messages=True, can_send_media_messages=True,
-            can_send_other_messages=True, can_add_web_page_previews=True
+    mode = get_close_mode(message.chat.id)
+
+    if mode == "native":
+        await bot.set_chat_permissions(
+            message.chat.id,
+            types.ChatPermissions(
+                can_send_messages=True, can_send_media_messages=True,
+                can_send_other_messages=True, can_add_web_page_previews=True
+            )
         )
-    )
-    await message.answer("🔓 <b>Чат открыт!</b>", parse_mode="HTML")
+        await message.answer("🔓 <b>Чат снова открыт!</b> Все участники могут писать.", parse_mode="HTML")
+    else:
+        cursor.execute("SELECT user_id FROM users WHERE chat_id = ?", (message.chat.id,))
+        users = cursor.fetchall()
+
+        unmuted_count = 0
+        for (u_id,) in users:
+            rank = await get_admin_rank(message.chat.id, u_id)
+            if rank < 1:
+                try:
+                    await bot.restrict_chat_member(
+                        message.chat.id, 
+                        u_id, 
+                        types.ChatPermissions(
+                            can_send_messages=True, can_send_media_messages=True,
+                            can_send_other_messages=True, can_add_web_page_previews=True
+                        )
+                    )
+                    unmuted_count += 1
+                except Exception:
+                    pass
+
+        await message.answer(f"🔓 <b>Сняты ограничения!</b> Права отправки сообщений возвращены ({unmuted_count} чел.).", parse_mode="HTML")
 
 @dp.message(F.text.lower().startswith(("!мут", "/mute")), F.reply_to_message)
 async def cmd_mute(message: types.Message):
@@ -294,7 +366,30 @@ async def cmd_unban(message: types.Message):
 
     target = message.reply_to_message.from_user
     await bot.unban_chat_member(message.chat.id, target.id, only_if_banned=False)
-    await message.answer(f"✅ Пользователь <b>{target.full_name}</b> разбанен.", parse_mode="HTML")
+    
+    dm_sent = False
+    try:
+        chat_invite = await bot.create_chat_invite_link(message.chat.id, expire_date=datetime.now() + timedelta(days=1), member_limit=1)
+        builder = InlineKeyboardBuilder()
+        builder.button(text=f"Войти в {message.chat.title}", url=chat_invite.invite_link)
+        
+        await bot.send_message(
+            chat_id=target.id,
+            text=f"🎉 <b>Отличные новости!</b>\n\nВы были разбанены в группе <b>«{message.chat.title}»</b>. Нажмите на кнопку ниже, чтобы вернуться:",
+            reply_markup=builder.as_markup(),
+            parse_mode="HTML"
+        )
+        dm_sent = True
+    except Exception:
+        dm_sent = False
+
+    status_msg = f"✅ Пользователь <b>{target.full_name}</b> разбанен."
+    if dm_sent:
+        status_msg += "\n📩 <i>Приглашение отправлено ему в личные сообщения!</i>"
+    else:
+        status_msg += "\n⚠️ <i>Не удалось отправить приглашение в ЛС (возможно, бот заблокирован).</i>"
+
+    await message.answer(status_msg, parse_mode="HTML")
 
 # -------------------------------------------------------------
 # 3. НАСТРОЙКИ ЧАТА
@@ -306,12 +401,19 @@ async def show_settings(message: types.Message):
 
     dev_status = is_dev_allowed(message.chat.id)
     status_text = "🟢 ВКЛЮЧЕНЫ" if dev_status else "🔴 ВЫКЛЮЧЕНЫ"
+    
+    mode = get_close_mode(message.chat.id)
+    mode_text = "🔒 Telegram Нативный" if mode == "native" else "🔇 Мут участников"
 
     builder = InlineKeyboardBuilder()
     builder.button(text=f"Права Разработчика: {status_text}", callback_data="toggle_dev_rights")
+    builder.button(text=f"Способ закрытия: {mode_text}", callback_data="toggle_close_mode")
+    builder.adjust(1)
 
     await message.answer(
-        f"⚙️ <b>Настройки группы «{message.chat.title}»</b>\n\nДоступ Разработчика: <b>{status_text}</b>",
+        f"⚙️ <b>Настройки группы «{message.chat.title}»</b>\n\n"
+        f"• Доступ Разработчика: <b>{status_text}</b>\n"
+        f"• Режим закрытия чата: <b>{mode_text}</b>",
         reply_markup=builder.as_markup(), parse_mode="HTML"
     )
 
@@ -324,15 +426,51 @@ async def toggle_dev_rights_callback(callback: types.CallbackQuery):
     cursor.execute("UPDATE chats SET dev_enabled = ? WHERE chat_id = ?", (new_status, callback.message.chat.id))
     conn.commit()
 
-    status_text = "🟢 ВКЛЮЧЕНЫ" if new_status else "🔴 ВЫКЛЮЧЕНЫ"
+    dev_status = is_dev_allowed(callback.message.chat.id)
+    status_text = "🟢 ВКЛЮЧЕНЫ" if dev_status else "🔴 ВЫКЛЮЧЕНЫ"
+    mode = get_close_mode(callback.message.chat.id)
+    mode_text = "🔒 Telegram Нативный" if mode == "native" else "🔇 Мут участников"
+
     builder = InlineKeyboardBuilder()
     builder.button(text=f"Права Разработчика: {status_text}", callback_data="toggle_dev_rights")
+    builder.button(text=f"Способ закрытия: {mode_text}", callback_data="toggle_close_mode")
+    builder.adjust(1)
 
     await callback.message.edit_text(
-        f"⚙️ <b>Настройки группы «{callback.message.chat.title}»</b>\n\nДоступ Разработчика: <b>{status_text}</b>",
+        f"⚙️ <b>Настройки группы «{callback.message.chat.title}»</b>\n\n"
+        f"• Доступ Разработчика: <b>{status_text}</b>\n"
+        f"• Режим закрытия чата: <b>{mode_text}</b>",
         reply_markup=builder.as_markup(), parse_mode="HTML"
     )
-    await callback.answer(f"Статус изменен")
+    await callback.answer("Статус прав изменен")
+
+@dp.callback_query(F.data == "toggle_close_mode")
+async def toggle_close_mode_callback(callback: types.CallbackQuery):
+    if await get_admin_rank(callback.message.chat.id, callback.from_user.id, callback.from_user.username) < 3:
+        return await callback.answer("Только Создатель группы!", show_alert=True)
+
+    current_mode = get_close_mode(callback.message.chat.id)
+    new_mode = "mute" if current_mode == "native" else "native"
+    
+    cursor.execute("UPDATE chats SET close_mode = ? WHERE chat_id = ?", (new_mode, callback.message.chat.id))
+    conn.commit()
+
+    dev_status = is_dev_allowed(callback.message.chat.id)
+    status_text = "🟢 ВКЛЮЧЕНЫ" if dev_status else "🔴 ВЫКЛЮЧЕНЫ"
+    mode_text = "🔒 Telegram Нативный" if new_mode == "native" else "🔇 Мут участников"
+
+    builder = InlineKeyboardBuilder()
+    builder.button(text=f"Права Разработчика: {status_text}", callback_data="toggle_dev_rights")
+    builder.button(text=f"Способ закрытия: {mode_text}", callback_data="toggle_close_mode")
+    builder.adjust(1)
+
+    await callback.message.edit_text(
+        f"⚙️ <b>Настройки группы «{callback.message.chat.title}»</b>\n\n"
+        f"• Доступ Разработчика: <b>{status_text}</b>\n"
+        f"• Режим закрытия чата: <b>{mode_text}</b>",
+        reply_markup=builder.as_markup(), parse_mode="HTML"
+    )
+    await callback.answer(f"Способ закрытия изменен на: {mode_text}")
 
 # -------------------------------------------------------------
 # 4. КОМАНДЫ РАЗРАБОТЧИКА
@@ -372,7 +510,53 @@ async def broadcast_message(message: types.Message):
     await message.reply("📊 Рассылка завершена.")
 
 # -------------------------------------------------------------
-# 5. ГЛАВНЫЙ ОБРАБОТЧИК ЧАТА (КАРМА, ССЫЛКИ, ОПЫТ)
+# 5. ОБРАБОТКА ПРОФИЛЯ В ЛС И ЧАТАХ
+# -------------------------------------------------------------
+@dp.message(F.text.lower().in_({"!профиль", "!стата", "/profile", "!баланс", "статус", "профиль"}))
+async def cmd_profile(message: types.Message):
+    target = message.reply_to_message.from_user if message.reply_to_message else message.from_user
+
+    if message.chat.type == "private":
+        cursor.execute("SELECT SUM(messages), SUM(xp), MAX(level), SUM(karma), SUM(credits) FROM users WHERE user_id = ?", (target.id,))
+        row = cursor.fetchone()
+        
+        sum_msgs = row[0] or 0
+        sum_xp = row[1] or 0
+        max_lvl = row[2] or 1
+        sum_karma = row[3] or 0
+        sum_credits = row[4] or 100
+
+        is_dev = (target.id == DEVELOPER_ID) or (target.username and target.username.lower() == DEVELOPER_USERNAME)
+        status = "Разработчик Ботa 👑" if is_dev else "Участник 👤"
+
+        return await message.reply(
+            f"👤 <b>Личный профиль: {target.full_name}</b>\n\n"
+            f"🔹 Статус: <b>{status}</b>\n"
+            f"💰 Общий баланс кредитов: <b>{sum_credits} cr.</b>\n"
+            f"⭐ Максимальный уровень: <b>{max_lvl}</b> ({sum_xp} XP)\n"
+            f"💬 Всего сообщений во всех чатах: <b>{sum_msgs}</b>\n"
+            f"💖 Суммарная карма: <b>{sum_karma}</b>",
+            parse_mode="HTML"
+        )
+
+    chat_id = message.chat.id
+    msgs, xp, level, karma, warns, credits_amount = get_user_data(target.id, chat_id)
+    rank_num = await get_admin_rank(chat_id, target.id, target.username)
+
+    rank_names = {4: "Разработчик 👑", 3: "Создатель ⚜️", 2: "Старший админ 👑", 1: "Младший админ 🛡", 0: "Участник 👤"}
+
+    await message.reply(
+        f"📊 <b>Профиль в чате: {target.full_name}</b>\n\n"
+        f"🔹 Статус: <b>{rank_names.get(rank_num, 'Участник')}</b>\n"
+        f"💰 Кредиты: <b>{credits_amount} cr.</b>\n"
+        f"⭐ Уровень: <b>{level}</b> ({xp} XP)\n"
+        f"💬 Сообщений: <b>{msgs}</b>\n"
+        f"💖 Карма: <b>{karma}</b>",
+        parse_mode="HTML"
+    )
+
+# -------------------------------------------------------------
+# 6. ГЛАВНЫЙ ОБРАБОТЧИК ЧАТА (КАРМА, ССЫЛКИ, ОПЫТ)
 # -------------------------------------------------------------
 @dp.message(F.chat.type.in_({"group", "supergroup"}))
 async def group_handler(message: types.Message):
@@ -409,28 +593,6 @@ async def group_handler(message: types.Message):
         try: await message.delete()
         except: pass
         return await message.answer(f"⚠️ {message.from_user.first_name}, ссылки запрещены!")
-
-# -------------------------------------------------------------
-# 6. ПРОФИЛЬ
-# -------------------------------------------------------------
-@dp.message(F.chat.type.in_({"group", "supergroup"}) & F.text.lower().in_({"!профиль", "!стата", "/profile", "!баланс"}))
-async def cmd_profile(message: types.Message):
-    chat_id = message.chat.id
-    target = message.reply_to_message.from_user if message.reply_to_message else message.from_user
-    msgs, xp, level, karma, warns, credits_amount = get_user_data(target.id, chat_id)
-    rank_num = await get_admin_rank(chat_id, target.id, target.username)
-
-    rank_names = {4: "Разработчик 👑", 3: "Создатель ⚜️", 2: "Старший админ 👑", 1: "Младший админ 🛡", 0: "Участник 👤"}
-
-    await message.reply(
-        f"📊 <b>Профиль: {target.full_name}</b>\n\n"
-        f"🔹 Статус: <b>{rank_names.get(rank_num, 'Участник')}</b>\n"
-        f"💰 Кредиты: <b>{credits_amount} cr.</b>\n"
-        f"⭐ Уровень: <b>{level}</b> ({xp} XP)\n"
-        f"💬 Сообщений: <b>{msgs}</b>\n"
-        f"💖 Карма: <b>{karma}</b>",
-        parse_mode="HTML"
-    )
 
 # -------------------------------------------------------------
 # ЗАПУСК
