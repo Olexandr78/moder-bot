@@ -209,11 +209,15 @@ SETTINGS_PAGES = {
         ("goodbye", "Прощания", "toggle"),
         ("profile_public", "Публичные профили", "toggle"),
         ("levelup_notice", "Уведомления о новых уровнях", "toggle"),
+        ("welcome_text", "Текст приветствия", "text"),
+        ("goodbye_text", "Текст прощания", "text"),
     ]),
     "economy": ("⭐ Опыт и экономика", [
         ("xp_enabled", "Начислять опыт", "toggle"),
         ("karma_enabled", "Система кармы", "toggle"),
         ("economy_enabled", "Экономика и кредиты", "toggle"),
+        ("xp_per_message", "XP за сообщение", "number"),
+        ("credits_per_message", "Кредиты за сообщение", "number"),
     ]),
     "advanced": ("⚙️ Дополнительно", [
         ("close_mode", "Режим закрытия чата", "choice"),
@@ -307,7 +311,7 @@ async def settings_callback(callback: types.CallbackQuery):
     elif allowed[key] == "toggle":
         set_setting(chat_id, key, "0" if setting_on(chat_id, key) else "1")
     elif allowed[key] == "number":
-        limits = {"warn_limit": (1, 10), "warn_mute_minutes": (1, 10080), "flood_limit": (2, 30), "flood_window": (2, 60), "slowmode": (0, 21600)}
+        limits = {"warn_limit": (1, 10), "warn_mute_minutes": (1, 10080), "flood_limit": (2, 30), "flood_window": (2, 60), "slowmode": (0, 21600), "xp_per_message": (0, 1000), "credits_per_message": (0, 1000)}
         low, high = limits[key]
         current = int(get_setting(chat_id, key) or 0)
         step = 5 if key == "warn_mute_minutes" else 1
