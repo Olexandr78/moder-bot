@@ -80,7 +80,7 @@ def init_db():
 init_db()
 
 DEFAULTS = {
-    "antilink": "1", "antiflood": "1", "flood_limit": "5",
+    "antilink": "1", "allow_links": "0", "antiflood": "1", "flood_limit": "5",
     "flood_window": "8", "welcome": "0", "goodbye": "0",
     "welcome_text": "👋 Добро пожаловать, {name}!",
     "goodbye_text": "👋 {name} покинул(а) группу.",
@@ -193,7 +193,8 @@ async def start_web_server():
 # -------------------- SETTINGS UI --------------------
 SETTINGS_PAGES = {
     "moderation": ("🛡 Модерация", [
-        ("antilink", "Удаление ссылок", "toggle"),
+        ("antilink", "Фильтр ссылок", "toggle"),
+        ("allow_links", "Разрешить ссылки участникам", "toggle"),
         ("antiflood", "Антифлуд", "toggle"),
         ("warn_enabled", "Система предупреждений", "toggle"),
         ("warn_limit", "Лимит предупреждений", "number"),
@@ -707,7 +708,7 @@ async def group_handler(message: types.Message):
             bucket.clear()
             return
 
-    if setting_on(chat_id, "antilink") and await get_admin_rank(chat_id, user_id) == 0:
+    if setting_on(chat_id, "antilink") and not setting_on(chat_id, "allow_links") and await get_admin_rank(chat_id, user_id) == 0:
         has_link = bool(re.search(r"(https?://|www\.|t\.me/|telegram\.me/)", lower))
         if has_link and (message.text or setting_on(chat_id, "media_links")):
             try:
