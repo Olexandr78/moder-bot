@@ -654,12 +654,22 @@ async def group_handler(message: types.Message):
                 template = get_setting(chat_id, "welcome_text")
                 text = template.replace("{name}", escape(member.full_name)).replace("{id}", str(member.id))
                 await message.answer(text, parse_mode="HTML")
+        if setting_on(chat_id, "delete_service"):
+            try:
+                await message.delete()
+            except Exception:
+                pass
         return
     if message.left_chat_member:
         if setting_on(chat_id, "goodbye"):
             template = get_setting(chat_id, "goodbye_text")
             text = template.replace("{name}", escape(message.left_chat_member.full_name))
             await message.answer(text, parse_mode="HTML")
+        if setting_on(chat_id, "delete_service"):
+            try:
+                await message.delete()
+            except Exception:
+                pass
         return
     if not message.text and not message.caption:
         return
