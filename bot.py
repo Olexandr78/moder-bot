@@ -196,6 +196,10 @@ SETTINGS_PAGES = {
         ("antilink", "Удаление ссылок", "toggle"),
         ("antiflood", "Антифлуд", "toggle"),
         ("warn_enabled", "Система предупреждений", "toggle"),
+        ("warn_limit", "Лимит предупреждений", "number"),
+        ("warn_mute_minutes", "Автомут (мин.)", "number"),
+        ("flood_limit", "Лимит антифлуда", "number"),
+        ("flood_window", "Окно антифлуда (сек.)", "number"),
         ("delete_service", "Удалять сервисные сообщения", "toggle"),
         ("media_links", "Блокировать ссылки в подписях", "toggle"),
         ("triggers_enabled", "Автоответы-триггеры", "toggle"),
@@ -213,6 +217,8 @@ SETTINGS_PAGES = {
     ]),
     "advanced": ("⚙️ Дополнительно", [
         ("close_mode", "Режим закрытия чата", "choice"),
+        ("slowmode", "Медленный режим (сек.)", "number"),
+        ("log_chat_id", "ID чата для логов", "text"),
     ]),
 }
 
@@ -224,8 +230,10 @@ def settings_keyboard(chat_id, page):
             value = get_close_mode(chat_id) if key == "close_mode" else get_setting(chat_id, key)
             if kind == "toggle":
                 state = "🟢 ВКЛ" if value == "1" else "🔴 ВЫКЛ"
-            else:
+            elif kind == "choice":
                 state = "Telegram" if value == "native" else "Мут участников"
+            else:
+                state = str(value) if value else "не задано"
             builder.button(text=f"{label}: {state}", callback_data=f"cfg:{page}:{key}")
         builder.adjust(1)
     builder.button(text="⬅️ Разделы", callback_data="cfg:home")
@@ -247,7 +255,7 @@ def settings_text(chat_id, page=None):
     for key, label, kind in entries:
         value = get_close_mode(chat_id) if key == "close_mode" else get_setting(chat_id, key)
         state = ("ВКЛЮЧЕНО" if value == "1" else "ВЫКЛЮЧЕНО") if kind == "toggle" else (
-            "Нативный режим Telegram" if value == "native" else "Мут участников")
+            "Нативный режим Telegram" if value == "native" else "Мут участников" if kind == "choice" else (value or "не задано"))
         lines.append(f"• {escape(label)}: <b>{state}</b>")
     if page == "moderation":
         lines += ["", f"• Лимит флуда: <b>{get_setting(chat_id,'flood_limit')}</b> сообщений",
@@ -296,8 +304,22 @@ async def settings_callback(callback: types.CallbackQuery):
     if allowed[key] == "choice":
         value = "mute" if get_close_mode(chat_id) == "native" else "native"
         db_exec("UPDATE chats SET close_mode=? WHERE chat_id=?", (value, chat_id))
-    else:
+    elif allowed[key] == "toggle":
         set_setting(chat_id, key, "0" if setting_on(chat_id, key) else "1")
+    elif allowed[key] == "number":
+        limits = {"warn_limit": (1, 10), "warn_mute_minutes": (1, 10080), "flood_limit": (2, 30), "flood_window": (2, 60), "slowmode": (0, 21600)}
+        low, high = limits[key]
+        current = int(get_setting(chat_id, key) or 0)
+        step = 5 if key == "warn_mute_minutes" else 1
+        value = low if current + step > high else current + step
+        set_setting(chat_id, key, value)
+        if key == "slowmode":
+            try:
+                await bot.set_chat_slow_mode_delay(chat_id, value)
+            except Exception:
+                pass
+    elif allowed[key] == "text":
+        return await callback.answer("Используйте !параметр " + key + " значение", show_alert=True)
     await callback.message.edit_text(settings_text(chat_id, page),
         reply_markup=settings_keyboard(chat_id, page), parse_mode="HTML")
     await callback.answer("Настройка сохранена.")
