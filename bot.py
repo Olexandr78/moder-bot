@@ -588,6 +588,32 @@ async def bot_status(message):
     users = db_one("SELECT COUNT(DISTINCT user_id) AS n FROM users")["n"]
     await message.answer(f"🤖 <b>moder-bot</b>\nГрупп в базе: {chats}\nПользователей в базе: {users}", parse_mode="HTML")
 
+@dp.message(F.text.lower().startswith("!триггер"))
+async def manage_trigger(message):
+    if message.chat.type not in ("group", "supergroup") or not await require_rank(message, 2):
+        return
+    raw = message.text.partition(" ")[2].strip()
+    if raw.lower().startswith("добавить "):
+        payload = raw[8:].strip()
+        if "|" not in payload:
+            return await message.reply("Формат: !триггер добавить ключ | ответ")
+        keyword, response = [part.strip() for part in payload.split("|", 1)]
+        if not keyword or not response or len(keyword) > 80 or len(response) > 1500:
+            return await message.reply("Ключ: до 80 символов, ответ: до 1500 символов.")
+        db_exec("INSERT INTO triggers(chat_id,keyword,response) VALUES(?,?,?) ON CONFLICT(chat_id,keyword) DO UPDATE SET response=excluded.response", (message.chat.id, keyword.lower(), response))
+        return await message.reply("Триггер сохранён.")
+    if raw.lower().startswith("удалить "):
+        keyword = raw[8:].strip().lower()
+        db_exec("DELETE FROM triggers WHERE chat_id=? AND keyword=?", (message.chat.id, keyword))
+        return await message.reply("Триггер удалён, если он существовал.")
+    rows = db_all("SELECT keyword FROM triggers WHERE chat_id=? ORDER BY keyword", (message.chat.id,))
+    listing = "\\n".join("• " + escape(row["keyword"]) for row in rows) or "Триггеров пока нет."
+    await message.reply("Триггеры группы:\\n" + listing + "\\nДобавить: !триггер добавить привет | Привет!", parse_mode="HTML")
+
+@dp.message(F.text.lower().in_({"!помощь", "/help"}))
+async def help_command(message):
+    await message.answer("<b>moder-bot — команды</b>\\n!настройки — настройки группы\\n!профиль — профиль\\n!мут 30м / !размут — мут и размут (ответом)\\n!бан / !разбан — блокировка (ответом)\\n!варн / !снятьварн — предупреждения (ответом)\\n!выдать младший / !выдать старший — роли (ответом)\\n!триггер — управление автоответами\\n!параметр ключ значение — точная настройка", parse_mode="HTML")
+
 # -------------------- PROFILES AND CHAT EVENTS --------------------
 @dp.message(F.text.lower().in_({"!профиль", "!стата", "/profile", "!баланс", "статус", "профиль"}))
 async def cmd_profile(message):
